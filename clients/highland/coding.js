@@ -1631,8 +1631,8 @@
 
     // ====================== VACCINE ADMINISTRATION CODING ======================
     // Component counts per vaccine product CPT code (from the AAP
-    // "Component Count" reference). Used to compute 90460/90461 units for
-    // patients under 18. Anything not listed defaults to 1 component.
+    // "Component Count" reference). Kept for reference; 90461 is no
+    // longer used, so admin units no longer depend on it. Anything not listed defaults to 1 component.
     const VACCINE_COMPONENT_MAP = {
         '90589': 1, '90700': 3, '90702': 2, '90696': 4, '90697': 6,
         '90723': 5, '90698': 5, '90633': 1, '90740': 1, '90743': 1,
@@ -1740,12 +1740,10 @@
                     plan.push({ code: '90472', units: vaccineCount - 1, reason: `${vaccineCount} vaccine(s) — each additional vaccine` });
                 }
             } else if (age != null) {
-                const totalComponents = otherVaccineRows.reduce((sum, r) => sum + (VACCINE_COMPONENT_MAP[r.code] || 1), 0);
-                plan.push({ code: '90460', units: vaccineCount, reason: `${vaccineCount} vaccine(s), ${totalComponents} total component(s) — first component of each` });
-                const extra = totalComponents - vaccineCount;
-                if (extra > 0) {
-                    plan.push({ code: '90461', units: extra, reason: `${totalComponents} total component(s) across ${vaccineCount} vaccine(s) — additional components` });
-                }
+                // 90461 (additional components) is no longer used: 0–18 get
+                // 90460 only, one unit per vaccine. 90461 stays in
+                // VACCINE_ADMIN_CODE_UNIVERSE so an existing one is removed.
+                plan.push({ code: '90460', units: vaccineCount, reason: `${vaccineCount} vaccine(s) — one unit per vaccine` });
             }
         }
 
@@ -2017,6 +2015,10 @@
         }
         if (gating.ob.disabled) {
             deleteBundleCPTIfPresent(['G0447'], `Obesity Counseling not applicable — ${gating.ob.title}`);
+        }
+        if (isEmblemGroupIns(insurance)) {
+            deleteBundleCPTIfPresent(EMBLEM_BLOCKED_COUNSELING_CODES,
+                `${insurance} (Emblem Health / GHI / HIP / HealthCare Partners) — counseling codes 99401–99404, 99406–99407 and G0447 are not billed`);
         }
 
         const desired = new Map(); // code -> reason
@@ -2616,12 +2618,14 @@
         // Preventive visit (993xx or G0438/G0439): remove any on the chart,
         // don't suggest one. (Was NYCE PPO only.)
         let officeVisitNote = null; // shown in the Coding tab when no office-visit code is suggested
-        const isNycePPOForOV = isCommercialInsurance(insurance); // name kept for the branch below
+        // Also Emblem Health / GHI / HIP / HealthCare Partners.
+        const isNycePPOForOV = isNoOfficeVisitWithPreventiveIns(insurance); // name kept for the branch below
+        const ovPayerLabel = isEmblemGroupIns(insurance) ? 'Emblem Health / GHI / HIP / HealthCare Partners' : 'Commercial insurance';
         if (isNycePPOForOV && hasPreventiveVisit) {
-            officeVisitNote = `No office-visit code: ${insurance} is commercial insurance and a preventive visit code is on the chart.`;
+            officeVisitNote = `No office-visit code: ${insurance} (${ovPayerLabel}) and a preventive visit code is on the chart.`;
             currentRows.forEach(r => {
                 if (OFFICE_VISIT_EM_CODES.includes(r.code) && !toDelete.some(d => d.code === r.code)) {
-                    toDelete.push({ code: r.code, row: r.row, kind: 'cpt', reason: 'Commercial insurance — office-visit E/M code not billed with a Preventive visit' });
+                    toDelete.push({ code: r.code, row: r.row, kind: 'cpt', reason: `${ovPayerLabel} — office-visit E/M code not billed with a Preventive visit` });
                 }
             });
             for (let i = toAdd.length - 1; i >= 0; i--) {
@@ -2918,7 +2922,7 @@
         });
 
         // ---- Vaccine administration coding ----
-        // Works out 90460/90461 (0–18, component-based), 90471/90472 (19+)
+        // Works out 90460 (0–18, one unit per vaccine; 90461 not used), 90471/90472 (19+)
         // (18+, per-vaccine), and the Medicare-only overrides (G0008 flu,
         // G0009 pneumococcal, G0010 HepB, 90480 COVID — no age limit) from
         // whatever vaccine PRODUCT codes are already on the chart. Uses
@@ -3995,6 +3999,15 @@
             ob = { disabled: true, title: 'Obesity Counseling not applicable for a televisit' };
         }
 
+        // ---- Emblem Health / GHI / HIP / HealthCare Partners: no
+        // Preventive, Smoking or Obesity Counseling at all. ----
+        if (isEmblemGroupIns(insurance)) {
+            const emblemReason = c => `${c} not applicable for ${insurance} (Emblem Health / GHI / HIP / HealthCare Partners)`;
+            if (!pc.disabled) pc = { disabled: true, title: emblemReason('Preventive Counseling (99401–99404)') };
+            if (!sm.disabled) sm = { disabled: true, title: emblemReason('Smoking Counseling (99406–99407)') };
+            if (!ob.disabled) ob = { disabled: true, title: emblemReason('Obesity Counseling (G0447)') };
+        }
+
         // ---- New patient: only Preventive is relevant — force the other
         // three faded regardless of what their own rules would say. ----
         if (!established) {
@@ -4076,6 +4089,26 @@
         if (/\bempire\b/.test(name) && /\bbcbs\b/.test(name)) return true;
         if (isNycePPOIns(insurance)) return true;
         return false;
+    }
+
+    // Emblem Health group: EmblemHealth, GHI, HIP and HealthCare Partners.
+    // - Counseling codes are never billed: 99401–99404 (Preventive
+    //   Counseling), 99406–99407 (Smoking Counseling), G0447 (Obesity).
+    // - An office-visit E/M code is never billed with a Preventive visit
+    //   (same rule as commercial insurance).
+    const EMBLEM_BLOCKED_COUNSELING_CODES = ['99401', '99402', '99403', '99404', '99406', '99407', 'G0447'];
+    function isEmblemGroupIns(insurance) {
+        if (!insurance) return false;
+        const name = insurance.trim();
+        if (/emblem/i.test(name)) return true;
+        if (/\bghi\b/i.test(name)) return true;
+        if (/\bhip\b/i.test(name)) return true;
+        if (/health\s*care\s*partners/i.test(name)) return true;
+        return false;
+    }
+    // Payers where an office-visit E/M code is not billed with a Preventive visit.
+    function isNoOfficeVisitWithPreventiveIns(insurance) {
+        return isCommercialInsurance(insurance) || isEmblemGroupIns(insurance);
     }
 
     // NYCE PPO — its own payer, used by the P/C, SM and OB gating; for the
@@ -4340,9 +4373,9 @@
             if (z68) addIcd(z68, `BMI ${bmi}`);
             addZ71Pair('Preventive');
             const established = isEstablishedPatient();
-            if (isCommercialInsurance(insurance)) {
+            if (isNoOfficeVisitWithPreventiveIns(insurance)) {
                 toDelete.push(...planDeletesPresent([], OFFICE_VISIT_EM_CODES,
-                    'Commercial insurance — office-visit E/M code not billed with a Preventive visit'));
+                    `${isEmblemGroupIns(insurance) ? 'Emblem Health / GHI / HIP / HealthCare Partners' : 'Commercial insurance'} — office-visit E/M code not billed with a Preventive visit`));
                 dropAdds = OFFICE_VISIT_EM_CODES.slice();
             }
             if (isVNSChoiceIns(insurance) || isAnyMedicareIns(insurance)) {

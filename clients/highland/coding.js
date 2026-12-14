@@ -1189,16 +1189,21 @@
         }).length;
     }
 
-    function codeUsedInYear(code, year) {
+    // opts.priorOnly (v1.36, G0444 / G0442): only visits dated BEFORE the
+    // open chart count — a G-code billed on a later visit doesn't block
+    // coding an older chart.
+    function codeUsedInYear(code, year, opts = {}) {
         const api = window.__ecwPatientHistory;
         const data = api && api.getData ? api.getData() : null;
         if (!data || !data.length) return false;
         const upperCode = code.toUpperCase();
         const currentDos = document.querySelector("#encDropDownItem")?.title?.match(/\b\d{2}\/\d{2}\/\d{4}\b/)?.[0] || "";
+        const currentTs = parseUSDateSnap(currentDos);
         return data.some(enc => {
             if (currentDos && enc.encounter_date === currentDos) return false;
             const ts = parseUSDateSnap(enc.encounter_date);
             if (!ts) return false;
+            if (opts.priorOnly && currentTs && ts >= currentTs) return false;
             if (new Date(ts).getFullYear() !== year) return false;
             if (isDifferentPayerThanCurrent(enc.insurance_name)) return false;
             const codes = [
@@ -2343,9 +2348,9 @@
             const dosYear = getCurrentDosYear();
             const gAllowed = annualGCodesEligible(insurance);
             const whyNot = code => !annualGCodesEligible(insurance) ? 'payer does not take it'
-                : `already billed in ${dosYear}`;
+                : `already billed on an earlier visit in ${dosYear}`;
             if (age >= 12 && hasDep !== null) {
-                if (gAllowed && !codeUsedInYear('G0444', dosYear)) {
+                if (gAllowed && !codeUsedInYear('G0444', dosYear, { priorOnly: true })) {
                     desired.set('G0444', 'Annual depression screening (once/year per insurance)');
                 } else {
                     desired.set('3725F', `Depression screening documented — G0444 not billable (${whyNot('G0444')}), 3725F instead`);
@@ -2355,7 +2360,7 @@
             //   Positive → G0442 (once/year); 3016F when G0442 can't be billed
             //   Negative → 3016F (screening performed) + G9622 (negative, set above)
             if (age >= 18 && hasAlc !== null) {
-                const g0442Billable = gAllowed && !codeUsedInYear('G0442', dosYear);
+                const g0442Billable = gAllowed && !codeUsedInYear('G0442', dosYear, { priorOnly: true });
                 if (hasAlc === false) {
                     if (g0442Billable) desired.set('G0442', 'Alcohol screening positive (once/year per insurance)');
                     else desired.set('3016F', `Alcohol screening positive — G0442 not billable (${whyNot('G0442')}), 3016F instead`);
@@ -2917,9 +2922,9 @@
             const dosYearForAnnualGCodes = getCurrentDosYear();
             ['G0444', 'G0442'].forEach(code => {
                 if (rawCPTCodesNow.includes(code) && !toDelete.some(d => d.code === code) &&
-                    codeUsedInYear(code, dosYearForAnnualGCodes)) {
+                    codeUsedInYear(code, dosYearForAnnualGCodes, { priorOnly: true })) {
                     const row = getCPTRowByCode(code);
-                    if (row) toDelete.push({ code, row, kind: 'cpt', reason: `${code} already billed this calendar year — can't bill again` });
+                    if (row) toDelete.push({ code, row, kind: 'cpt', reason: `${code} already billed on an earlier visit this calendar year — can't bill again` });
                 }
             });
         }

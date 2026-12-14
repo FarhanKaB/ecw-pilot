@@ -33,8 +33,9 @@
         "coding": {
           "label": "Coding",
           "path": "clients/highland/coding.js",
-          "version": "1.35",
+          "version": "1.36",
           "notes": [
+            "Depression screening (DS) is now found when it's charted under Preventive Medicine: 'PHQ 9 -negative' / 'positive' is read, and without a Total Score the PHQ answers are added up (all 'Not at all' = negative)",
             "Emblem Health, GHI, HIP and HealthCare Partners: no counseling codes (99401–99404, 99406–99407, G0447) — buttons faded and codes removed; no office-visit code with a Preventive visit",
             "90461 is no longer used: ages 0–18 get 90460 only (one unit per vaccine), and an existing 90461 is removed when vaccines are on the chart",
             "Flu code swaps: 90694 → 90653 and 90674 → 90661 (90653 gets its admin code, G0008 for Medicare)",

@@ -720,6 +720,85 @@
         return { state: e.state, text: e.text || '' };
     }
 
+    // ====================== HEALTHFIRST MEDICAID (v1.36) ======================
+    // Which Healthfirst plan is it? Not in the note: read from the patient's
+    // insurance list (getInsuranceInfo.jsp — the same call MJOLNIR uses).
+    // Healthfirst Medicaid when Healthfirst is the PRIMARY and
+    //   1. its member ID has the Medicaid shape AA12345A (2 letters, 5 digits,
+    //      1 letter), or
+    //   2. the secondary is Medicaid with the same subscriber ID.
+    // A Healthfirst Medicare / 65+ / Essential Plan name is never Medicaid.
+    // Healthfirst Medicaid does not allow G0444, G0442, 99401, G0447, G0101.
+    const HF_MEDICAID_BLOCKED_CODES = ['G0444', 'G0442', '99401', 'G0447', 'G0101'];
+    const HF_MEDICAID_ID = /^[A-Z]{2}\d{5}[A-Z]$/;
+    const hfPlanCache = new Map();      // patientId -> { state, at, medicaid, why }
+    const hfNormSub = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    function hfPlanFromRows(rows) {
+        const hf = rows.find(r => r.order === 1 && /health\s*first/i.test(r.name));
+        if (!hf) return { medicaid: false, why: 'Healthfirst is not the primary insurance on the patient\'s file' };
+        if (/medicare|65\s*(?:plus|\+)|\bep\b|essential/i.test(hf.name)) return { medicaid: false, why: `${hf.name} is not a Medicaid plan` };
+        const id = hfNormSub(hf.subscriberNo);
+        if (HF_MEDICAID_ID.test(id)) return { medicaid: true, why: `member ID ${id} has the Medicaid format (AA12345A)` };
+        const sec = rows.find(r => r.order === 2);
+        if (sec && /medicaid/i.test(sec.name) && id && id === hfNormSub(sec.subscriberNo))
+            return { medicaid: true, why: `same subscriber ID as the Medicaid secondary (${sec.name})` };
+        return { medicaid: false, why: id ? `member ID ${id} is not the Medicaid format` : 'no member ID on Healthfirst' };
+    }
+    function loadHealthfirstPlan(patientId) {
+        const entry = hfPlanCache.get(patientId) || {};
+        if (entry.loading) return;
+        entry.loading = true;
+        if (!entry.state) entry.state = 'loading';
+        hfPlanCache.set(patientId, entry);
+        fetch(makeURL(`/mobiledoc/jsp/catalog/xml/getInsuranceInfo.jsp?patientId=${encodeURIComponent(patientId)}&isPtDemo=true`), { credentials: 'include' })
+            .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+            .then(xml => {
+                if (!/<insurances[\s>/]/.test(xml)) throw new Error('not an insurance list');
+                const dec = s => String(s).replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+                    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').trim();
+                const rows = [];
+                for (const m of xml.matchAll(/<insurance>([\s\S]*?)<\/insurance>/g)) {
+                    const t = {};
+                    for (const k of m[1].matchAll(/<([A-Za-z_][\w.-]*)>([^<]*(?:<!\[CDATA\[[\s\S]*?\]\]>[^<]*)?)<\/\1>/g)) {
+                        const key = k[1].toLowerCase(), v = dec(k[2]);
+                        if (v && !(key in t)) t[key] = v;
+                    }
+                    const byLetter = { P: 1, S: 2, T: 3 }[(t.sequenceview || '').trim().toUpperCase()];
+                    const num = parseInt(t.seqno, 10);
+                    rows.push({ name: t.name || '', subscriberNo: t.sbno || '', order: byLetter || (!t.sequenceview && num >= 1 && num <= 3 ? num : 99) });
+                }
+                Object.assign(entry, { state: 'ready', at: Date.now() }, hfPlanFromRows(rows));
+            })
+            .catch(err => {
+                console.warn('[ECW Pilot] Could not read the patient\'s insurance list (Healthfirst plan check)', err);
+                if (entry.state !== 'ready') entry.state = 'failed';
+                entry.at = Date.now();
+            })
+            .finally(() => {
+                entry.loading = false;
+                try { renderPanel(true); } catch (e) {}
+            });
+    }
+    // true / false; while the list is loading or couldn't be read, a
+    // Healthfirst name with "MCD" / "Medicaid" counts as Medicaid.
+    function isHealthfirstMedicaid(insurance) {
+        if (!insurance || !/^health[\s-]*first\b/i.test(insurance.trim())) return false;
+        const enc = getOpenEncounterObj();
+        const pid = enc && enc.patientId != null ? String(enc.patientId) : '';
+        if (pid) {
+            const entry = hfPlanCache.get(pid);
+            if (!entry || (!entry.loading && Date.now() - (entry.at || 0) > VITALS_TTL_MS)) loadHealthfirstPlan(pid);
+            const e = hfPlanCache.get(pid);
+            if (e && e.state === 'ready') return !!e.medicaid;
+        }
+        return /\bmcd\b|medicaid/i.test(insurance) && !/medicare|65\s*(?:plus|\+)|\bep\b|essential/i.test(insurance);
+    }
+    function healthfirstMedicaidWhy() {
+        const enc = getOpenEncounterObj();
+        const e = enc && hfPlanCache.get(String(enc.patientId));
+        return e && e.state === 'ready' ? e.why : 'by the insurance name (insurance list not read yet)';
+    }
+
     // All age-dependent rules use the age ON THE VISIT DAY (see above).
     // `text` is no longer used (the old header/"yo" text scan is gone).
     function getAgeAtDOS(text) {
@@ -1118,7 +1197,7 @@
     // (previously required truthy insurance, which wrongly blocked/removed
     // G0444/G0442 whenever parsing came back empty).
     function annualGCodesEligible(insurance) {
-        return !isMedicaidOrMedicareIns(insurance) && !isUHCInsurance(insurance);
+        return !isMedicaidOrMedicareIns(insurance) && !isUHCInsurance(insurance) && !isHealthfirstMedicaid(insurance);
     }
 
     // Plan-variant words stripped out when deriving a payer "brand" key —
@@ -2052,6 +2131,10 @@
         if (isEmblemGroupIns(insurance)) {
             deleteBundleCPTIfPresent(EMBLEM_BLOCKED_COUNSELING_CODES,
                 `${insurance} (Emblem Health / GHI / HIP / HealthCare Partners) — counseling codes 99401–99404, 99406–99407 and G0447 are not billed`);
+        }
+        if (isHealthfirstMedicaid(insurance)) {
+            deleteBundleCPTIfPresent(HF_MEDICAID_BLOCKED_CODES,
+                `Healthfirst Medicaid (${healthfirstMedicaidWhy()}) — G0444, G0442, 99401, G0447 and G0101 are not billed`);
         }
 
         const desired = new Map(); // code -> reason
@@ -4039,6 +4122,13 @@
             if (!pc.disabled) pc = { disabled: true, title: emblemReason('Preventive Counseling (99401–99404)') };
             if (!sm.disabled) sm = { disabled: true, title: emblemReason('Smoking Counseling (99406–99407)') };
             if (!ob.disabled) ob = { disabled: true, title: emblemReason('Obesity Counseling (G0447)') };
+        }
+
+        // ---- Healthfirst Medicaid: no Preventive Counseling (99401) and
+        // no Obesity Counseling (G0447). Smoking Counseling is allowed. ----
+        if (isHealthfirstMedicaid(insurance)) {
+            if (!pc.disabled) pc = { disabled: true, title: 'Preventive Counseling (99401) not billed for Healthfirst Medicaid' };
+            if (!ob.disabled) ob = { disabled: true, title: 'Obesity Counseling (G0447) not billed for Healthfirst Medicaid' };
         }
 
         // ---- New patient: only Preventive is relevant — force the other

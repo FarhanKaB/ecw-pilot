@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ECW Pilot
 // @namespace    ecw-pilot
-// @version      2.3
+// @version      2.4
 // @description  Loads ECW Pilot for your practice from GitHub: coding panel, patient history, Sort, Link and Claim Link.
 // @match        *://*.ecwcloud.com/*
 // @match        *://*.eclinicalworks.com/*

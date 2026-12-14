@@ -1509,10 +1509,38 @@
         // otherwise from the whole note.
         const hpiMatch = text.match(/(?:HPI|History of Present Illness|Subjective)\s*[:\*]?([\s\S]*?)(?=\n\s*(?:Objective|Assessment|Plan|Social History|Review of Systems|Physical Exam)\b|$)/i);
         const hpiSection = hpiMatch ? hpiMatch[1] : '';
-        const depSrc = /Depression Screening|PHQ-?\d/i.test(hpiSection) ? hpiSection : text;
-        const depPresent = /Depression Screening|PHQ-?\d/i.test(depSrc);
-        const depTotal = depSrc.match(/Total\s+Score\s+(\d+)/i);
-        const hasDep = depPresent ? (depTotal ? Number(depTotal[1]) === 0 : null) : null;
+        // v1.36: "PHQ 9" (with a space) counts too, and without a Total Score
+        // the result is read from (1) the doctor's own "PHQ 9 -negative" /
+        // "Depression screening: positive", then (2) the PHQ item answers
+        // (Not at all = 0, Several days = 1, More than half the days = 2,
+        // Nearly every day = 3; total 0 = negative). Covers the screening
+        // charted under Preventive Medicine → Counseling / PHQ-9.
+        const DEP_RX = /Depression\s+Screening|PHQ\s*-?\s*\d/i;
+        const depSrc = DEP_RX.test(hpiSection) ? hpiSection : text;
+        const depPresent = DEP_RX.test(depSrc);
+        let hasDep = null;
+        if (depPresent) {
+            const depTotal = depSrc.match(/Total\s+Score\s*:?\s*(\d+)/i);
+            const depStated = depSrc.match(/(?:PHQ\s*-?\s*\d+|Depression\s+Screening)\s*(?:score)?\s*[:\-–—]*\s*(?:\d+\s*[,\-–—]?\s*)?(negative|positive|neg|pos)\b/i);
+            if (depTotal) hasDep = Number(depTotal[1]) === 0;
+            else if (depStated) hasDep = /^neg/i.test(depStated[1]);
+            else {
+                // PHQ items "1) … Not at all. 2) … Several days." — one answer
+                // per item number; a repeated number starts another
+                // questionnaire (e.g. GAD-7), so reading stops there.
+                const PHQ_POINTS = { 'not at all': 0, 'several days': 1, 'more than half the days': 2, 'more than half of the days': 2, 'nearly every day': 3 };
+                const at = depSrc.search(DEP_RX);
+                const block = depSrc.slice(at, at + 4000);
+                const seen = new Set();
+                let sum = 0;
+                for (const m of block.matchAll(/(?:^|\s)([1-9])\)\s+[\s\S]*?\b(Not at all|Several days|More than half (?:of )?the days|Nearly every day)\b/gi)) {
+                    if (seen.has(m[1])) break;
+                    seen.add(m[1]);
+                    sum += PHQ_POINTS[m[2].toLowerCase().replace(/\s+/g, ' ')] || 0;
+                }
+                if (seen.size >= 2) hasDep = sum === 0;   // PHQ-2 or PHQ-9 answered
+            }
+        }
 
         // ---- Smoking status and other tobacco (true = no, false = yes) ----
         const smokerField = findSocialField(sdFields, ['smok', 'tobacco'],

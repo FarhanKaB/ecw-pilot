@@ -35,6 +35,7 @@
           "path": "clients/highland/coding.js",
           "version": "1.36",
           "notes": [
+            "Healthfirst Medicaid: G0444, G0442, 99401, G0447 and G0101 are not billed (removed from the chart; P/C and OB faded; 3725F / 3016F used instead of G0444 / G0442). The plan is checked by the member ID on the patient's insurance list (AA12345A = Medicaid, or the same ID as a Medicaid secondary)",
             "G0444 and G0442: only a visit BEFORE this chart (same calendar year, same insurance) counts as 'already billed' — one on a later visit no longer blocks an older chart",
             "Depression screening (DS) is now found when it's charted under Preventive Medicine: 'PHQ 9 -negative' / 'positive' is read, and without a Total Score the PHQ answers are added up (all 'Not at all' = negative)",
             "Emblem Health, GHI, HIP and HealthCare Partners: no counseling codes (99401–99404, 99406–99407, G0447) — buttons faded and codes removed; no office-visit code with a Preventive visit",
